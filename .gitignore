@@ -1,3 +1,9 @@
 /database
 ./database/
 /.metadata/
+
+# Kubernetes credentials
+k8s/db.env
+
+docs/explanation.md
+.dockerignore

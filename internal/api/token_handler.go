@@ -23,49 +23,40 @@ type createTokenRequest struct {
 }
 
 func NewTokenHandler(tokenStore store.TokenStore, userStore store.UserStore, logger *log.Logger) *TokenHandler {
-	return &TokenHandler{
-		tokenStore: tokenStore,
-		userStore:  userStore,
-		logger:     logger,
-	}
+	return &TokenHandler{tokenStore: tokenStore, userStore: userStore, logger: logger}
 }
 
 func (h *TokenHandler) HandleCreateToken(w http.ResponseWriter, r *http.Request) {
 	var req createTokenRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-
-	if err != nil {
-		h.logger.Printf("ERROR: createTokenREquest: %v", err)
-		utils.WriteJson(w, http.StatusBadRequest, utils.Envelope{"ERROR": "invalid request payload"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	user, err := h.userStore.GetUserByUsername(req.Username)
-	if err != nil || user == nil {
-		h.logger.Printf("ERROR: GetUserByUsername: %v", err)
-		utils.WriteJson(w, http.StatusInternalServerError, utils.Envelope{"ERROR": "internal server error"})
-		return
-	}
-	doesPasswordMatch, err := user.PasswordHash.Matches(req.Password)
 	if err != nil {
-		h.logger.Printf("ERROR: PasswordHash.Matches: %v", err)
-		utils.WriteJson(w, http.StatusInternalServerError, utils.Envelope{"ERROR": "internal server error"})
+		serverError(w, h.logger, err)
 		return
 	}
-
-	if !doesPasswordMatch {
-		h.logger.Println("ERROR: password does not match")
-		utils.WriteJson(w, http.StatusUnauthorized, utils.Envelope{"ERROR": "invalid credentials"})
+	// Unknown user and wrong password look the same, so usernames can't be probed.
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	ok, err := user.PasswordHash.Matches(req.Password)
+	if err != nil {
+		serverError(w, h.logger, err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
 
 	token, err := h.tokenStore.CreateNewToken(user.ID, 24*time.Hour, tokens.ScopeAuth)
 	if err != nil {
-		h.logger.Printf("ERROR: CreateNewToken: %v", err)
-		utils.WriteJson(w, http.StatusInternalServerError, utils.Envelope{"ERROR": "internal server error"})
+		serverError(w, h.logger, err)
 		return
 	}
-
 	utils.WriteJson(w, http.StatusOK, utils.Envelope{"auth_token": token})
-
 }

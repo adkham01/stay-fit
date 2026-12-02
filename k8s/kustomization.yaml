@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: stay-fit
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: stay-fit
+
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - api.yaml
+
+# k8s/db.env is gitignored; create it with `just k8s-secrets`.
+secretGenerator:
+  - name: stay-fit-db
+    envs:
+      - db.env
+
+images:
+  - name: stay-fit-api
+    newName: stay-fit-api
+    newTag: dev

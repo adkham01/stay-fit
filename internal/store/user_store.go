@@ -6,8 +6,17 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
+
+var (
+	ErrDuplicateUsername = errors.New("username is already taken")
+	ErrDuplicateEmail    = errors.New("email is already registered")
+)
+
+// BcryptCost is lowered by tests only.
+var BcryptCost = 12
 
 type password struct {
 	plaintext *string
@@ -15,7 +24,7 @@ type password struct {
 }
 
 func (p *password) Set(plaintext string) error {
-	hash, err := bcrypt.GenerateFromPassword([]byte(plaintext), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(plaintext), BcryptCost)
 	if err != nil {
 		return err
 	}
@@ -43,7 +52,7 @@ type User struct {
 	ID           int       `json:"id"`
 	Username     string    `json:"username"`
 	Email        string    `json:"email"`
-	PasswordHash password  `json:"_"`
+	PasswordHash password  `json:"-"`
 	Bio          string    `json:"bio"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -71,98 +80,57 @@ type UserStore interface {
 }
 
 func (s *PostgresUserStore) CreateUser(user *User) error {
-	query := `
-              INSERT INTO users (username, email, password_hash, bio)
-              VALUES ($1, $2, $3, $4)
-              RETURNING id, created_at, updated_at`
+	err := s.db.QueryRow(`
+		INSERT INTO users (username, email, password_hash, bio)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id, created_at, updated_at`,
+		user.Username, user.Email, user.PasswordHash.hash, user.Bio,
+	).Scan(&user.ID, &user.CreatedAt, &user.UpdatedAt)
 
-	err := s.db.QueryRow(query, user.Username, user.Email, user.PasswordHash.hash, user.Bio).
-		Scan(&user.ID, &user.CreatedAt, &user.UpdatedAt)
-	if err != nil {
-		return err
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		switch pgErr.ConstraintName {
+		case "users_username_key":
+			return ErrDuplicateUsername
+		case "users_email_key":
+			return ErrDuplicateEmail
+		}
 	}
-
-	return nil
+	return err
 }
 
 func (s *PostgresUserStore) GetUserByUsername(username string) (*User, error) {
-	user := &User{
-		PasswordHash: password{},
-	}
-
-	query := `
-             SELECT id, username, email, password_hash, bio, created_at, updated_at 
-             FROM users 
-             WHERE username = $1`
-	err := s.db.QueryRow(query, username).Scan(
-		&user.ID,
-		&user.Username,
-		&user.Email,
-		&user.PasswordHash.hash,
-		&user.Bio,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-	)
-
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, err
-	}
-	return user, nil
+	return s.queryUser(`SELECT `+userColumns+` FROM users u WHERE username = $1`, username)
 }
 
 func (s *PostgresUserStore) UpdateUser(user *User) error {
-	query := `
-             UPDATE users
-			 SET username = $1, email = $2, bio = $3, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $4
-             RETURNING updated_at`
-
-	result, err := s.db.Exec(query, user.Username, user.Email, user.Bio, user.ID)
-	if err != nil {
-		return err
-	}
-
-	rowsAffected, err := result.RowsAffected()
-
-	if err != nil {
-		return err
-	}
-
-	if rowsAffected == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return requireRow(s.db.Exec(`
+		UPDATE users SET username = $1, email = $2, bio = $3, updated_at = NOW()
+		WHERE id = $4`,
+		user.Username, user.Email, user.Bio, user.ID))
 }
 
-func (s *PostgresUserStore) GetUserToken(scope, plaintextPassword string) (*User, error) {
-	tokenHash := sha256.Sum256([]byte(plaintextPassword))
+// GetUserToken returns the user owning an unexpired token, or nil, nil.
+func (s *PostgresUserStore) GetUserToken(scope, plaintextToken string) (*User, error) {
+	hash := sha256.Sum256([]byte(plaintextToken))
+	return s.queryUser(`
+		SELECT `+userColumns+`
+		FROM users u JOIN tokens t ON t.user_id = u.id
+		WHERE t.hash = $1 AND t.scope = $2 AND t.expiry > NOW()`,
+		hash[:], scope)
+}
 
-	query := `
-             SELECT u.id, u.username, u.email, u.password_hash, u.bio, u.created_at, u.updated_at
-             FROM users u
-             INNER JOIN tokens t ON t.user_id = u.id
-             WHERE t.hash = $1 AND t.scope = $2 AND t.expiry > $3`
+const userColumns = `u.id, u.username, u.email, u.password_hash, COALESCE(u.bio, ''), u.created_at, u.updated_at`
 
-	user := &User{
-		PasswordHash: password{},
-	}
-
-	err := s.db.QueryRow(query, tokenHash[:], scope, plaintextPassword).Scan(
-		&user.ID,
-		&user.Username,
-		&user.Email,
-		&user.PasswordHash.hash,
-		&user.Bio,
-		&user.CreatedAt,
-		&user.UpdatedAt)
-
+// queryUser returns nil, nil when no row matches.
+func (s *PostgresUserStore) queryUser(query string, args ...any) (*User, error) {
+	u := &User{}
+	err := s.db.QueryRow(query, args...).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash.hash, &u.Bio, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-
-	return user, nil
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
 }

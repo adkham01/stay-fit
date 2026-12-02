@@ -45,9 +45,9 @@ a frontend, or deployment files.
   read, write, and idle timeouts.
 - `app.NewApplication` opens PostgreSQL, runs the embedded goose migrations,
   and builds the stores, handlers, and middleware.
-- The connection string is fixed in `internal/store/databse.go`:
-  `host=localhost user=postgres password=postgres sslmode=disable`, so the
-  default `postgres` database is used.
+- The connection string comes from `DATABASE_URL` (see
+  `internal/store/database.go`). Migrations hold a PostgreSQL advisory lock,
+  so several instances can start together.
 - Authentication uses opaque tokens, not JWTs. `POST /tokens/authentication`
   checks the password with bcrypt, creates a random 32-byte token, stores its SHA-256
   hash in the `tokens` table, and returns the plaintext once.
@@ -55,8 +55,10 @@ a frontend, or deployment files.
   user by the token's hash, and stores the user in the request context.
   Requests without a header continue as an anonymous user.
   `middleware.RequireUser` rejects anonymous users with `401`.
-- Responses are JSON objects with one top-level key, such as `workout`,
-  `user`, `auth_token`, or `ERROR`.
+- Responses are JSON objects keyed by `workout`, `workouts`, `user`,
+  `auth_token`, or `error`. Invalid input returns `400` with
+  `{"error": "validation failed", "fields": {"entries[0].reps": "..."}}`;
+  a taken username or email returns `409`.
 
 | Component | Output |
 | --- | --- |
@@ -70,6 +72,7 @@ a frontend, or deployment files.
 | Visitor | Register | `POST /users` creates an account |
 | User | Sign in | `POST /tokens/authentication` returns a 24-hour token |
 | User | Log a workout | `POST /workouts` with its entries |
+| User | List their workouts | `GET /workouts?page=1&page_size=20` |
 | User | View, edit, or remove a workout | `GET`, `PUT`, or `DELETE /workouts/{id}` |
 
 | Method and path | Auth | What it does |
@@ -77,8 +80,9 @@ a frontend, or deployment files.
 | `GET /health` | None | Returns `Status is available` |
 | `POST /users` | None | Registers a user; returns `201` with the user |
 | `POST /tokens/authentication` | None | Returns `{"auth_token": {"plaintext": "...", "expiry": "..."}}` |
+| `GET /workouts` | Token | The user's workouts, newest first, with `metadata` (`page`, `page_size`, `total`, `last_page`); `page_size` at most 100 |
 | `POST /workouts` | Token | Creates a workout for the signed-in user; returns `201` |
-| `GET /workouts/{id}` | Token | Returns a workout with its entries |
+| `GET /workouts/{id}` | Token, owner | Returns a workout with its entries |
 | `PUT /workouts/{id}` | Token, owner | Updates the fields given and replaces the entries |
 | `DELETE /workouts/{id}` | Token, owner | Deletes the workout and its entries; returns `204` |
 

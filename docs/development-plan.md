@@ -1,7 +1,7 @@
 # Stay Fit: development plan
 
-Status: The core API works: registration, token sign-in, and creating,
-reading, updating, and deleting workouts. Step 1, security fixes, is next.
+Status: Steps 1 to 6 are done (security fixes, configuration, cleanup,
+listing, tests, containers) plus CI. Step 7, sign out and token refresh, is next.
 
 Date: 2026-11-30.
 
@@ -18,17 +18,15 @@ application works today. The step sizes are relative, not time estimates.
 
 ## 1. Known issues
 
-| Issue | Where | Suggested fix | Step |
-| --- | --- | --- | --- |
-| Tokens are generated with `math/rand`, which isn't cryptographically secure | `internal/tokens/tokens.go` | Import `crypto/rand` instead; the `Read` call stays the same | 1 |
-| `GET /workouts/{id}` returns any user's workout to any signed-in user | `WorkoutHandler.HandleGetWorkoutById` | Check the owner, as update and delete do | 1 |
-| The database connection string, including the password, is hard-coded | `internal/store/databse.go` | Read a `DATABASE_URL` environment variable, with the current value as a local default | 2 |
-| Tests connect to the same database as the app and run `TRUNCATE workouts, workout_entries CASCADE`, which deletes your local workouts | `internal/store/workout_store_test.go` | Use a separate test database, for example `dbname=stay_fit_test` | 2 |
-| `DELETE` writes the `204` status twice, which logs `superfluous response.WriteHeader` | `WorkoutHandler.HandleDeleteWorkoutById` | Remove the extra `WriteJson` after `WriteHeader` | 3 |
-| Error keys are uppercase `ERROR` in workout responses and lowercase `error` elsewhere | `internal/api/`, `internal/middleware/` | Use `error` everywhere | 3 |
-| Every dependency in `go.mod` is marked `// indirect` and the list includes unused database drivers | `go.mod` | Run `go mod tidy` | 3 |
-| The `database.go` file is named `databse.go` | `internal/store/` | Rename it | 3 |
-| There's no way to list a user's workouts | `internal/routes/routes.go` | Add `GET /workouts` for the signed-in user | 4 |
+Fixed on 2026-12-02: insecure token randomness, the owner check on
+`GET /workouts/{id}`, the hard-coded connection string, tests sharing the app
+database, the double `204`, mixed error keys, the untidy `go.mod`, and the
+missing list endpoint. Also fixed: any token was accepted, creating a workout
+always failed, and bad input returned `500`.
+
+| Issue | Where | Suggested fix |
+| --- | --- | --- |
+| The worker VMs use NAT only, so both report `10.0.2.15` and can't be reached | `Ansible/day-1/Vagrantfile` | Add a host-only network and rejoin with `--node-ip` |
 
 ## 2. Development plan
 

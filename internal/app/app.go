@@ -30,10 +30,11 @@ func NewApplication() (*Application, error) {
 
 	err = store.MigrateFS(pgDB, migrations.FS, ".")
 	if err != nil {
-		panic(err)
+		pgDB.Close()
+		return nil, err
 	}
 
-	logger := log.New(os.Stdout, "", log.Ldate)
+	logger := log.New(os.Stdout, "", log.LstdFlags)
 
 	// our stores will go here
 	workoutStore := store.NewPostgresWorkoutStore(pgDB)

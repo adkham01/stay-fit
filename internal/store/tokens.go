@@ -29,9 +29,11 @@ func (t *PostgresTokenStore) CreateNewToken(userID int, ttl time.Duration, scope
 		return nil, err
 	}
 
-	err = t.Insert(token)
-
-	return token, err
+	if err := t.Insert(token); err != nil {
+		return nil, err
+	}
+	t.db.Exec(`DELETE FROM tokens WHERE user_id = $1 AND expiry < NOW()`, userID) // best-effort cleanup
+	return token, nil
 }
 
 func (t *PostgresTokenStore) Insert(token *tokens.Token) error {

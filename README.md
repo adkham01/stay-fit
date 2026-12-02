@@ -12,25 +12,24 @@ next steps.
 
 Requirements:
 
-- Go 1.25 or later.
-- PostgreSQL on `localhost:5432` with the user `postgres` and the password
-  `postgres`. The easiest way is [Docker Engine](https://docs.docker.com/engine/);
-  the command below starts PostgreSQL in a container.
+- [Docker Engine](https://docs.docker.com/engine/) with Docker Compose.
+- [just](https://github.com/casey/just), to run the recipes in the `Justfile`
+  (optional; each recipe is a plain command you can run yourself).
+- Go 1.25 or later, to run the API or the tests outside Docker.
 
 ## Quick start
 
-Start PostgreSQL:
+Start the API and PostgreSQL (`postgres:17-alpine`) in Docker. The API runs
+the database migrations on startup:
 
 ```sh
-docker run -d --name stay-fit-db \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 5432:5432 postgres:17
+just up        # or: docker compose up -d --build
 ```
 
-Start the API. It runs the database migrations on startup:
+To run the API with `go run` instead, start only the database:
 
 ```sh
-go run . -port 8080
+just run       # starts the db container, then: go run . -port 8080
 ```
 
 Check that it's up, register, and get a token:
@@ -52,19 +51,64 @@ Use the `auth_token.plaintext` value from the last response as
 
 ## Commands
 
+Run `just` to list every recipe.
+
 | Command | What it does |
 | --- | --- |
-| `go run . -port 8080` | Run migrations and start the API on the given port (default `8080`) |
-| `go build -o stay-fit .` | Build the `stay-fit` binary |
-| `go test ./...` | Run the tests; they need PostgreSQL and empty the workout tables |
-| `go mod tidy` | Clean up `go.mod` and `go.sum` |
+| `just up` / `just down` | Build and start, or stop, the API and database containers |
+| `just reset` | Stop the containers and delete the database volume |
+| `just logs` | Follow the API logs |
+| `just db` | Start only PostgreSQL and wait until it accepts connections |
+| `just run port=8080` | Start the database, then run the API locally |
+| `just test` | Start the database and run every test, including the store tests |
+| `just test-unit` | Run the tests without a database; the store tests that need one are skipped |
+| `just lint` | Run `go vet` and check `gofmt` |
+| `just psql` | Open `psql` in the database container |
+
+### Configuration
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `DATABASE_URL` | `host=localhost user=postgres password=postgres dbname=postgres sslmode=disable` | The API |
+| `TEST_DATABASE_URL` | Same, with `dbname=stay_fit_test` | The store tests, which empty its tables |
+| `DB_MAX_OPEN_CONNS` | `25` | Connections per API instance; keep instances × this below PostgreSQL's `max_connections` (100) |
+| `DB_MAX_IDLE_CONNS` | Same as `DB_MAX_OPEN_CONNS` | Idle connections kept open per instance |
+| `API_PORT`, `DB_PORT` | `8080`, `5432` | Host ports published by `compose.yaml` |
+
+The `stay_fit_test` database is created by `docker/postgres/init.sql` when the
+database volume is first created. If your volume is older, run `just reset`.
+
+## Kubernetes
+
+`k8s/` is a Kustomize base: a `stay-fit` namespace, PostgreSQL
+(`postgres:17-alpine`) with a 1 GiB volume, and two API replicas behind a
+ClusterIP service.
+
+```sh
+just k8s-image     # build the image and import it into this node's containerd
+just k8s-apply     # create k8s/db.env if missing, apply, wait for rollouts
+just k8s-forward   # http://localhost:8080 -> the API service
+```
+
+- The cluster needs a default StorageClass. On a bare kubeadm cluster, install
+  [local-path-provisioner](https://github.com/rancher/local-path-provisioner)
+  and mark it as the default.
+- `just k8s-image` only loads the image on the current node. For several
+  nodes, push to a registry and change `images` in `k8s/kustomization.yaml`.
+- Credentials live in the gitignored `k8s/db.env`, created with a random
+  password on first apply. Changing it later doesn't change it in an existing
+  database volume.
+- Replicas can start together: migrations take an advisory lock. Keep
+  replicas × `DB_MAX_OPEN_CONNS` under PostgreSQL's 100 connections.
 
 ## When something goes wrong
 
 | You see | It means |
 | --- | --- |
-| `connection refused` on startup | PostgreSQL isn't running on `localhost:5432`; start the container from Quick start |
-| `password authentication failed for user "postgres"` | The database password isn't `postgres`; the connection string is fixed in `internal/store/databse.go` |
+| `connection refused` on startup | PostgreSQL isn't running on `localhost:5432`; run `just db` |
+| `password authentication failed for user "postgres"` | Your database password isn't `postgres`; set `DATABASE_URL` |
+| `database "stay_fit_test" does not exist` | The volume predates the init script; run `just reset`, then `just db` |
+| `docker-credential-desktop: executable file not found` | `~/.docker/config.json` names a credential helper that isn't installed; remove its `credsStore` line |
 | `goose up:` errors | A migration failed; check the database state, or start from an empty database |
 | `401` with `invalid authorization header` | Send `Authorization: Bearer <token>` with a token from `POST /tokens/authentication` |
 | `401` with `token expired or invalid` | The token is wrong or older than 24 hours; get a new one |
@@ -84,5 +128,10 @@ Use the `auth_token.plaintext` value from the last response as
 | `internal/tokens/` | Random token generation and hashing |
 | `internal/utils/` | JSON responses and URL parameter helpers |
 | `migrations/` | goose SQL migrations, embedded into the binary |
+| `Dockerfile`, `compose.yaml` | API image and the API plus PostgreSQL stack |
+| `docker/postgres/init.sql` | Creates the `stay_fit_test` database on first start |
+| `k8s/` | Kustomize manifests for Kubernetes |
+| `.github/workflows/ci.yml` | CI: gofmt, `go mod tidy`, vet, tests with PostgreSQL and `-race`, Docker build, manifests, gitleaks |
+| `Justfile` | Development recipes |
 | `docs/stay-fit.md` | Scope, architecture, API, and data model |
 | `docs/development-plan.md` | Known issues and planned steps |
